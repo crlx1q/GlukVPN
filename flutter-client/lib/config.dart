@@ -79,10 +79,10 @@ class AppConfig {
 	// -------------------------------------------------------------------------
 
 	/// Human version of this build. Must stay in sync with pubspec.yaml's
-	/// `version: 1.6.0+6`. package_info_plus reads the real value at runtime on
+	/// `version: 1.7.0+7`. package_info_plus reads the real value at runtime on
 	/// desktop, but the update checker needs a number before any plugin is
 	/// initialised, and the unit tests must not depend on a platform channel.
-	static const String appVersion = '1.6.0';
+	static const String appVersion = '1.7.0';
 
 	/// Monotonic build number from pubspec.yaml (the part after `+`).
 	static const int appBuild = 6;

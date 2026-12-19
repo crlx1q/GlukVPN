@@ -1,3 +1,4 @@
+import 'native/gluk_native.dart';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
@@ -22,6 +23,7 @@ import 'theme/motion.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  GlukNative.requireForProduction();
   SystemChrome.setSystemUIOverlayStyle(GlukTheme.systemOverlay);
 
   // Uncaught errors now leave the phone instead of only reaching a console

@@ -780,36 +780,55 @@ class DesktopVpnController extends ChangeNotifier {
         return;
       }
 
-      final String? privateKey = await _auth.readTunnelPrivateKey();
-      if (privateKey == null || privateKey.isEmpty) {
-        dlog.error('connect', 'no tunnel private key on this device');
-        _fail(
-          ConnectionPhase.connectionFailed,
-          'missing_private_key',
-          'The tunnel key for this device is missing. Sign out and back in.',
-        );
+      _activeSessionId = result.session.id;
+      final TunnelGateway? gateway;
+      try {
+        gateway = TunnelGateway.fromJson(result.tunnel.gateway);
+      } on FormatException {
+        await _releaseServerSession();
+        _fail(ConnectionPhase.connectionFailed, 'unsupported_gateway',
+          _ru ? 'Получен неподдерживаемый профиль шлюза.' : 'The gateway profile is not supported.');
         return;
       }
 
-      String conf =
-          result.tunnel.toWgQuickConfig(privateKeyBase64: privateKey);
-      _activeSessionId = result.session.id;
-
-      // Resolve the node's hostname now, while ordinary DNS still works.
-      //
-      // The kill switch is a WFP filter that blocks everything except the
-      // tunnel, port 53 included. If the config still carries a name by the
-      // time that filter is armed, the worker has nothing left to resolve it
-      // with and the connect dies as tunnel_error. Resolving here also hands
-      // WFP a literal address to permit, which it needs either way.
-      final ({String host, String ip}) endpoint =
-          await _resolveEndpoint(result.tunnel);
-      if (endpoint.ip.isNotEmpty && endpoint.ip != endpoint.host) {
-        conf = conf.replaceAll(endpoint.host, endpoint.ip);
-        dlog.write('connect', 'endpoint resolved before the tunnel is armed');
+      // Explicit protected sessions must never send a fallback configuration.
+      // The service also enforces this on the other side of the pipe.
+      String conf = '';
+      _activeEndpointIps = const <String>[];
+      if (gateway?.protected != true) {
+        final String? privateKey = await _auth.readTunnelPrivateKey();
+        if (privateKey == null || privateKey.isEmpty) {
+          await _releaseServerSession();
+          _fail(ConnectionPhase.connectionFailed, 'missing_private_key',
+            'The tunnel key for this device is missing. Sign out and back in.');
+          return;
+        }
+        try {
+          conf = result.tunnel.toWgQuickConfig(privateKeyBase64: privateKey);
+        } on FormatException {
+          await _releaseServerSession();
+          _fail(ConnectionPhase.connectionFailed, 'bad_tunnel_config',
+            _ru ? 'Сервер выдал некорректный профиль WireGuard.' : 'The WireGuard profile is invalid.');
+          return;
+        }
+        final endpoint = await _resolveEndpoint(result.tunnel);
+        if (endpoint.ip.isNotEmpty && endpoint.ip != endpoint.host) {
+          final expected = 'Endpoint = ' + result.tunnel.endpoint + '\n';
+          final lastColon = result.tunnel.endpoint.lastIndexOf(':');
+          // Replace the endpoint line only. A coincidental match elsewhere
+          // must not edit a key, DNS entry, or Address field.
+          if (lastColon > 0) {
+            final formatted = endpoint.ip.contains(':') ? '[' + endpoint.ip + ']' : endpoint.ip;
+            final replacement = 'Endpoint = ' + formatted +
+              result.tunnel.endpoint.substring(lastColon) + '\n';
+            final at = conf.indexOf('\n' + expected);
+            if (at >= 0) conf = conf.replaceRange(at + 1, at + 1 + expected.length, replacement);
+          }
+          dlog.write('connect', 'endpoint resolved before the tunnel is armed');
+        }
+        _activeEndpointIps =
+            endpoint.ip.isEmpty ? const <String>[] : <String>[endpoint.ip];
       }
-      _activeEndpointIps =
-          endpoint.ip.isEmpty ? const <String>[] : <String>[endpoint.ip];
 
       final DesktopSettings settings = _settings.value;
       final TunnelUpOptions options = TunnelUpOptions(
@@ -830,7 +849,7 @@ class DesktopVpnController extends ChangeNotifier {
         // When the node advertises a sing-box gateway, the service runs
         // sing-box against it instead of the WireGuard worker. A node without
         // one yields null here and nothing about this connect changes.
-        gateway: TunnelGateway.fromJson(result.tunnel.gateway),
+        gateway: gateway,
       );
 
       // ROUND 25: drop the address that belongs to the home connection before
@@ -1787,7 +1806,9 @@ class DesktopVpnController extends ChangeNotifier {
   ) async {
     final List<String> hosts = _endpointHostsOf(config);
     if (hosts.isEmpty) return (host: '', ip: '');
-    final String host = hosts.first;
+    final String raw = hosts.first;
+    final String host = raw.startsWith('[') && raw.endsWith(']')
+      ? raw.substring(1, raw.length - 1) : raw;
 
     // Already literal: nothing to look up, nothing to replace.
     if (InternetAddress.tryParse(host) != null) {

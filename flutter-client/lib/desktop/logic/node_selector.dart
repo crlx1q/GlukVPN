@@ -1,3 +1,4 @@
+import '../../native/gluk_native.dart';
 import '../../models/models.dart';
 import '../../utils/geo_dictionary.dart';
 
@@ -166,7 +167,23 @@ String _clean(String? value) {
 ///
 /// Weighting reflects what users actually feel:
 ///   latency 55%, current load 30%, spare capacity 15%.
-double nodeScore(VpnNodeInfo node, {int? measuredPingMs}) {
+double nodeScore(VpnNodeInfo node, {int? measuredPingMs}) =>
+    _nodeScore(node, measuredPingMs: measuredPingMs);
+
+double _nodeScore(VpnNodeInfo node, {
+  int? measuredPingMs,
+  bool preferredCountry = false,
+}) {
+  final native = GlukNative.instance;
+  if (native != null) {
+    return native.rankAbi(
+      measuredPingMs?.clamp(-2147483647, 2147483647).toInt() ?? -2147483648,
+      node.loadPercent.toDouble(),
+      node.capacity.toDouble(),
+      node.activePeers.toDouble(),
+      preferredCountry ? 1 : 0,
+    );
+  }
   // Latency: 20 ms or better is perfect, 300 ms or worse is useless.
   final ping = measuredPingMs;
   final double pingGrade;
@@ -201,7 +218,7 @@ double nodeScore(VpnNodeInfo node, {int? measuredPingMs}) {
     headroom = free.clamp(0.0, 1.0).toDouble();
   }
 
-  return (0.55 * pingGrade) + (0.30 * loadGrade) + (0.15 * headroom);
+  return (0.55 * pingGrade) + (0.30 * loadGrade) + (0.15 * headroom) + (preferredCountry ? 0.06 : 0.0);
 }
 
 /// Result of automatic server selection.
@@ -248,13 +265,11 @@ AutoNodeChoice pickBestNode(
 
   for (final node in candidates) {
     final ping = pings[node.id];
-    var score = nodeScore(node, measuredPingMs: ping);
-
-    if (prefer != null &&
-        prefer.isNotEmpty &&
-        node.countryCode?.toUpperCase() == prefer) {
-      score += 0.06;
-    }
+    final score = _nodeScore(node,
+      measuredPingMs: ping,
+      preferredCountry: prefer != null && prefer.isNotEmpty &&
+          node.countryCode?.toUpperCase() == prefer,
+    );
 
     if (score > bestScore) {
       bestScore = score;

@@ -1,4 +1,5 @@
-﻿import '../../widgets/connect_button.dart';
+import '../../native/gluk_native.dart';
+import '../../widgets/connect_button.dart';
 import '../../platform/tunnel_backend.dart';
 
 /// Every user-visible state the desktop connect flow can be in.
@@ -276,6 +277,40 @@ class TunnelVerifier {
     DateTime? now,
   }) {
     final at = now ?? DateTime.now().toUtc();
+    final native = GlukNative.instance;
+    if (native != null) {
+      final state = switch (snapshot.state) {
+        TunnelState.unknown => 0,
+        TunnelState.disconnected => 1,
+        TunnelState.connecting => 2,
+        TunnelState.connected => 3,
+        TunnelState.disconnecting => 4,
+        TunnelState.error => 5,
+        TunnelState.unavailable => 6,
+        TunnelState.denied => 7,
+      };
+      final int server = serverStatus == null ? 0 :
+        1 | (serverStatus.subscriptionActive ? 2 : 0) |
+        (serverStatus.peerReady ? 4 : 0);
+      final verdict = native.verdictAbi(state, snapshot.lastHandshakeUnix,
+          at.millisecondsSinceEpoch, handshakeStaleAfter.inMilliseconds,
+          server, dataObserved || snapshot.rxBytes > 0 ? 1 : 0);
+      return switch (verdict) {
+        0 => const TunnelVerdict(ConnectionPhase.connected, 'verified'),
+        1 => const TunnelVerdict(ConnectionPhase.connecting, 'bringing_up'),
+        2 => const TunnelVerdict(ConnectionPhase.disconnected, 'down'),
+        3 => const TunnelVerdict(ConnectionPhase.disconnecting, 'tearing_down'),
+        4 => const TunnelVerdict(ConnectionPhase.connectionFailed, 'tunnel_service_unavailable'),
+        6 => const TunnelVerdict(ConnectionPhase.accessRevoked, 'tunnel_permission_denied'),
+        7 => const TunnelVerdict(ConnectionPhase.limitReached, 'subscription_inactive'),
+        8 => const TunnelVerdict(ConnectionPhase.connecting, 'handshake_pending'),
+        9 => const TunnelVerdict(ConnectionPhase.tunnelLost, 'handshake_stale'),
+        10 => const TunnelVerdict(ConnectionPhase.connecting, 'peer_not_ready'),
+        11 => const TunnelVerdict(ConnectionPhase.connecting, 'no_traffic_yet'),
+        12 => const TunnelVerdict(ConnectionPhase.connecting, 'handshake_clock_invalid'),
+        _ => const TunnelVerdict(ConnectionPhase.connectionFailed, 'tunnel_error'),
+      };
+    }
 
     switch (snapshot.state) {
       case TunnelState.unavailable:
@@ -316,6 +351,10 @@ class TunnelVerifier {
     }
 
     // Condition 2: handshake freshness.
+    if (snapshot.lastHandshakeUnix >
+        (at.millisecondsSinceEpoch + 30000) ~/ 1000) {
+      return const TunnelVerdict(ConnectionPhase.connecting, 'handshake_clock_invalid');
+    }
     final age = snapshot.handshakeAge(at);
     if (age == null) {
       return const TunnelVerdict(

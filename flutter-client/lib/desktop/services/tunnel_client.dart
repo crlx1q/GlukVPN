@@ -12,6 +12,7 @@ class TunnelServiceInfo {
     required this.splitEngine,
     required this.driverReady,
     required this.perAppRedirectSupported,
+    this.protectedProfiles = false,
   });
 
   final String serviceVersion;
@@ -29,6 +30,8 @@ class TunnelServiceInfo {
   /// Only true with a redirect-capable engine. Drives the honest wording in
   /// the split-tunnelling settings page.
   final bool perAppRedirectSupported;
+
+  final bool protectedProfiles;
 
   bool get compatible => protocolVersion == kTunnelProtocolVersion;
 }
@@ -52,6 +55,8 @@ class WindowsTunnelClient
   String? _engine;
   int _clashPort = 0;
   String _clashSecret = '';
+  String? _protectedSession;
+  String? _protectedMode;
 
   TunnelServiceInfo? get info => _info;
   String? get lastError => _lastError;
@@ -127,6 +132,8 @@ class WindowsTunnelClient
       splitEngine: (payload['splitEngine'] as String?) ?? 'wfp-guard',
       driverReady: payload['driverReady'] == true,
       perAppRedirectSupported: payload['perAppRedirect'] == true,
+      protectedProfiles: payload['vlessReality'] == true &&
+          payload['protectedProfileRpc'] == true,
     );
     _noteEngine(payload);
     _lastError = null;
@@ -139,8 +146,27 @@ class WindowsTunnelClient
     required String sessionId,
     TunnelUpOptions options = const TunnelUpOptions(),
   }) async {
+    final gateway = options.gateway;
+    final protected = gateway?.protected == true;
+    if (protected) {
+      if (!gateway!.usable || options.killSwitch || wgConf.isNotEmpty) {
+        return const TunnelResult.failure(
+          'unsupported_gateway',
+          'The protected gateway is incompatible with the current configuration.',
+        );
+      }
+      // Re-read capabilities, since a service could have been updated or
+      // rolled back while this Flutter process was in the tray.
+      final service = await hello(force: true);
+      if (service == null || !service.compatible || !service.protectedProfiles) {
+        return const TunnelResult.failure(
+          'unsupported_gateway', 'The installed tunnel service does not support this profile.',
+        );
+      }
+    }
     final reply = await _pipe.send(<String, dynamic>{
-      'op': 'up',
+      // Unknown to old services even if one replaces the service after hello.
+      'op': protected ? 'up-protected' : 'up',
       'v': kTunnelProtocolVersion,
       'sessionId': sessionId,
       'adapter': options.adapterName,
@@ -161,16 +187,47 @@ class WindowsTunnelClient
       if (options.gateway != null) 'gateway': options.gateway!.toWire(),
     });
 
-    return _resultFrom(reply);
+    final result = _resultFrom(reply);
+    if (protected && result.ok) {
+      final payload = reply.payload;
+      final sameSession = payload?['sessionId'] == sessionId;
+      if (!sameSession || payload?['gatewaySecurity'] != gateway!.security ||
+          payload?['engine'] != 'sing-box') {
+        // Tear down only the session just acknowledged as ours, never one
+        // belonging to an unrelated app/controller connection.
+        if (sameSession) {
+          await _pipe.send(<String, dynamic>{
+            'op': 'down-owned',
+            'v': kTunnelProtocolVersion,
+            'expectedSessionId': sessionId,
+          });
+        }
+        return const TunnelResult.failure(
+          'unsupported_gateway', 'The service did not confirm the requested protected gateway.',
+        );
+      }
+    }
+    if (result.ok) {
+      _protectedSession = protected ? sessionId : null;
+      _protectedMode = protected ? gateway!.security : null;
+    }
+    return result;
   }
 
   @override
   Future<TunnelResult> down() async {
+    final session = _protectedSession;
     final reply = await _pipe.send(<String, dynamic>{
-      'op': 'down',
+      'op': session == null ? 'down' : 'down-owned',
       'v': kTunnelProtocolVersion,
+      if (session != null) 'expectedSessionId': session,
     });
-    return _resultFrom(reply);
+    final result = _resultFrom(reply);
+    if (result.ok && _protectedSession == session) {
+      _protectedSession = null;
+      _protectedMode = null;
+    }
+    return result;
   }
 
   @override
@@ -188,8 +245,21 @@ class WindowsTunnelClient
       );
     }
 
-    _noteEngine(reply.payload);
-    return parseStatus(reply.payload!);
+    final payload = reply.payload!;
+    final snapshot = parseStatus(payload);
+    if (_protectedSession != null &&
+        (snapshot.state == TunnelState.connecting ||
+          snapshot.state == TunnelState.connected) &&
+        (payload['sessionId'] != _protectedSession ||
+          payload['gatewaySecurity'] != _protectedMode ||
+          payload['engine'] != 'sing-box')) {
+      return const TunnelSnapshot(
+        state: TunnelState.error, errorCode: 'unsupported_gateway',
+        errorMessage: 'The service reports a different protected session.',
+      );
+    }
+    _noteEngine(payload);
+    return snapshot;
   }
 
   @override

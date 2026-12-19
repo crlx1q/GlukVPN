@@ -181,50 +181,93 @@ class TunnelGateway {
     this.sni,
     this.flow,
     this.insecure = false,
+    this.security,
+    this.publicKey,
+    this.shortId,
   });
 
-  /// Node hostname. Also the TLS server name unless [sni] overrides it.
   final String host;
   final int port;
-
-  /// Per-device credential issued by the control plane.
   final String uuid;
-
   final String type;
   final String? sni;
   final String? flow;
-
-  /// Staging certificates only. Never true against production.
   final bool insecure;
 
-  bool get usable => host.isNotEmpty && port > 0 && uuid.isNotEmpty;
+  /// Explicit transport modes may only be used with a compatible service.
+  /// An old profile has no mode and keeps the established IPC contract.
+  final String? security;
+  final String? publicKey;
+  final String? shortId;
+  bool get protected => security != null;
+
+  bool get usable {
+    if ((type != 'vless' && type.isNotEmpty) || host.isEmpty ||
+        port < 1 || port > 65535 || uuid.isEmpty) return false;
+    if (security == null) return publicKey == null && shortId == null;
+    if (security == 'tls') {
+      return !insecure && publicKey == null && shortId == null;
+    }
+    if (security != 'reality' || insecure || host != sni ||
+        host.length > 253 || !host.contains('.') ||
+        !RegExp(r'[a-z]').hasMatch(host) ||
+        !host.split('.').every((label) =>
+            RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$').hasMatch(label)) ||
+        !RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$').hasMatch(uuid) ||
+        (flow != null && flow!.isNotEmpty && flow != 'xtls-rprx-vision')) {
+      return false;
+    }
+    final key = publicKey;
+    final id = shortId;
+    return key != null && key.length == 43 && !RegExp(r'^A+$').hasMatch(key) &&
+        RegExp(r'^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$').hasMatch(key) &&
+        id != null && id.length >= 2 && id.length <= 16 && id.length.isEven &&
+        RegExp(r'^[0-9a-fA-F]+$').hasMatch(id);
+  }
 
   Map<String, dynamic> toWire() => <String, dynamic>{
-        'type': type,
-        'host': host,
-        'port': port,
-        'uuid': uuid,
-        if (sni != null && sni!.isNotEmpty) 'sni': sni,
-        if (flow != null && flow!.isNotEmpty) 'flow': flow,
-        if (insecure) 'insecure': true,
-      };
+    'type': type, 'host': host, 'port': port, 'uuid': uuid,
+    if (sni != null && sni!.isNotEmpty) 'sni': sni,
+    if (flow != null && flow!.isNotEmpty) 'flow': flow,
+    if (protected || insecure) 'insecure': insecure,
+    if (protected) 'security': security,
+    if (security == 'reality') 'reality': <String, dynamic>{
+      'publicKey': publicKey, 'shortId': shortId,
+    },
+  };
 
-  /// Reads the gateway out of a session payload. Returns null when the node
-  /// did not advertise one, which is how a mixed fleet keeps working: those
-  /// sessions simply stay on WireGuard.
+  /// Unadvertised nodes remain on WireGuard. A present explicit profile is
+  /// validated strictly; invalid explicit profiles never downgrade.
   static TunnelGateway? fromJson(Map<String, dynamic>? json) {
-    if (json == null) return null;
-
+    if (json == null || json.isEmpty) return null;
+    String? string(Object? v) => v is String ? v : null;
+    final rawMode = json['security'];
+    final rawBinding = json['reality'];
+    final explicit = json.containsKey('security') || json.containsKey('reality');
+    final mode = string(rawMode);
+    final binding = rawBinding is Map<String, dynamic> ? rawBinding : null;
     final rawPort = json['port'];
     final gateway = TunnelGateway(
-      host: ((json['host'] as String?) ?? '').trim(),
-      port: rawPort is num ? rawPort.toInt() : int.tryParse('$rawPort') ?? 0,
-      uuid: ((json['uuid'] as String?) ?? '').trim(),
-      type: (json['type'] as String?) ?? 'vless',
-      sni: json['sni'] as String?,
-      flow: json['flow'] as String?,
+      host: (string(json['host']) ?? '').trim(),
+      port: rawPort is int ? rawPort : int.tryParse('$rawPort') ?? 0,
+      uuid: (string(json['uuid']) ?? '').trim(),
+      type: string(json['type']) ?? 'vless',
+      sni: string(json['sni']),
+      flow: string(json['flow']),
       insecure: json['insecure'] == true,
+      security: mode,
+      publicKey: string(binding?['publicKey']),
+      shortId: string(binding?['shortId']),
     );
+    if (explicit && (mode == null ||
+        (json.containsKey('insecure') && json['insecure'] is! bool) ||
+        (json.containsKey('type') && json['type'] is! String) ||
+        (json.containsKey('flow') && json['flow'] is! String) ||
+        (mode == 'reality' && binding == null) ||
+        (mode != 'reality' && json.containsKey('reality')) ||
+        !gateway.usable)) {
+      throw const FormatException('Invalid protected gateway profile');
+    }
     return gateway.usable ? gateway : null;
   }
 }

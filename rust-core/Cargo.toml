@@ -1,0 +1,16 @@
+[package]
+name = "glukvpn_core"
+version = "1.7.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+strip = "symbols"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

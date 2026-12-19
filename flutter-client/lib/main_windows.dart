@@ -1,3 +1,4 @@
+import 'native/gluk_native.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
@@ -37,6 +38,7 @@ import 'state/auth_controller.dart';
 /// The Android entry point (lib/main.dart) is untouched.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  GlukNative.requireForProduction();
 
   // Uncaught errors reach the control server's bug log. Installed first, so a
   // crash during startup - the hardest kind to get a log file for - is

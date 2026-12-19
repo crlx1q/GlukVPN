@@ -5,6 +5,8 @@
 /// a normal error instead of a crash.
 library;
 
+import '../native/gluk_native.dart';
+
 int _asInt(Object? value, [int fallback = 0]) {
   if (value is int) return value;
   if (value is num) return value.toInt();
@@ -753,6 +755,18 @@ class TunnelConfig {
   /// The private key is injected here, in memory, at the last possible moment.
   /// Never log the return value: use [describeForLog] instead.
   String toWgQuickConfig({required String privateKeyBase64}) {
+    final native = GlukNative.instance;
+    final fields = <String>[
+      privateKeyBase64, interfaceAddress, dns.join(', '), '$mtu',
+      peerPublicKey, allowedIps.join(', '), endpoint, '$persistentKeepalive',
+    ];
+    if (native != null) return native.renderWireGuard(fields);
+    // Keep the original renderer for pure-Dart baseline tooling, but reject
+    // invalid framing here too. Packaged native apps do not use this path.
+    if (fields.any((s) => s.length > 4096 ||
+        s.codeUnits.any((c) => c < 32 || c > 126))) {
+      throw const FormatException('Invalid WireGuard field');
+    }
     final StringBuffer out = StringBuffer()
       ..writeln('[Interface]')
       ..writeln('PrivateKey = $privateKeyBase64')
